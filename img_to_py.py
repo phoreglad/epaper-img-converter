@@ -38,15 +38,17 @@ def thr(px):
 data_bw = None
 data_red = None
 
+# Load and normalize image mode
 img = Image.open(args.source)
+img = img.convert("RGB")   # <--- FIX: always safe for padding and processing
 
-# Get rid of alpha and change it to white.
+# Remove alpha if present (after conversion this is safe)
 if img.mode == "RGBA":
     tmp = Image.new("RGBA", img.size, "WHITE")
     tmp.paste(img, mask=img)
     img = tmp.convert("RGB")
 
-# Scale image according to provided arguments.
+# Scaling
 if args.width is not None and args.height is not None:
     img = img.resize((args.width, args.height))
     print(f"Scaled to {args.width}x{args.height}")
@@ -60,36 +62,31 @@ elif args.height is not None:
     ratio = w / h
     img = img.resize((int(args.height * ratio), args.height))
     print(f"Scaled uniformly to: {int(args.height * ratio)}x{args.height}")
-else:
-    pass
 
-# Pad image to make width divisible by 8.
+# Padding
 w, h = img.size
 if w % 8 != 0:
-    w = w + 8 - w % 8
-    print(f"Image width not divisible by 8. Padded to width: {w}")
-    tmp = Image.new(img.mode, (w, h), (255, 255, 255))
+    new_w = w + (8 - (w % 8))
+    print(f"Image width not divisible by 8. Padded to width: {new_w}")
+    tmp = Image.new("RGB", (new_w, h), (255, 255, 255))  # <--- FIXED
     tmp.paste(img)
     img = tmp
+    w = new_w
 
-# BW image conversion.
+# L1 mode (1-bit)
 if args.mode == "L1":
     if args.dither:
-        # Using "1" mode with dithering gives better results.
         img = img.convert("1").point(lambda p: p > args.threshold[0] and 255)
         if args.preview_only:
             img.show()
             exit()
-        # In this mode data match FrameBuffer HLSB format, no need for further processing.
         data_bw = bytearray(img.tobytes())
     else:
-        # Using "L" mode makes thresholding easier.
         img = img.convert("L").point(lambda p: p > args.threshold[0] and 255)
         if args.preview_only:
             img.show()
             exit()
 
-        # Convert pixel data to HLSB format.
         img_data = img.tobytes()
         data_bw = bytearray(w * h // 8)
         for byte in range(w * h // 8):
@@ -99,18 +96,19 @@ if args.mode == "L1":
                 tmp |= (v & 0x1) << (7 - i)
             data_bw[byte] = tmp
 
-# 4 level grayscale conversion.
+# L2 mode (4-level grayscale)
 else:
-    # Converting to "P" mode first allows dithering.
-    img = img.convert("P", dither=Image.FLOYDSTEINBERG if args.dither else Image.NONE).convert("L").point(thr)
+    img = img.convert("P", dither=Image.FLOYDSTEINBERG if args.dither else Image.NONE)
+    img = img.convert("L").point(thr)
+
     if args.preview_only:
         img.show()
         exit()
 
-    # Convert pixel data to bytearrays for BW and RED RAMs in HLSB format.
+    img_data = img.tobytes()
     data_bw = bytearray(w * h // 8)
     data_red = bytearray(w * h // 8)
-    img_data = img.tobytes()
+
     for byte in range(w * h // 8):
         pixels = img_data[byte * 8:(byte + 1) * 8]
         tmp_bw = 0
@@ -121,23 +119,19 @@ else:
         data_bw[byte] = tmp_bw
         data_red[byte] = tmp_red
 
-# Save file.
+# Save output
 if args.target is None:
     out_file = Path(args.source).stem + ".py"
 else:
-    if args.target.split(".")[-1].lower() != ".py":
-        out_file = args.target + ".py"
-    else:
-        out_file = args.target
+    out_file = args.target if args.target.endswith(".py") else args.target + ".py"
+
 print(f"Saving data to: {out_file}")
 with open(out_file, "w") as f:
     f.write(f"width = {w}\n")
     f.write(f"height = {h}\n")
     f.write(f"img_bw = {data_bw}\n")
-    # Save data for RED RAM only if it exists.
     if data_red:
         f.write(f"img_red = {data_red}\n")
 
-# Show preview if requested.
 if args.preview:
     img.show()
